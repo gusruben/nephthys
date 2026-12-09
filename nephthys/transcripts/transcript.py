@@ -64,6 +64,12 @@ class HelpBotCopy(BaseModel):
     tracking_not_shipped: str
     tracking_pinged_public: str
     tracking_ping_team: str
+    # Shirts (Airtable says fulfilled once the vendor order is paid). ({prize},
+    # {date}): shipped is the vendor's ship date, ordered the Airtable date
+    tracking_shirt_shipped: str
+    tracking_shirt_shipped_no_date: str
+    tracking_shirt_ordered: str
+    tracking_shirt_unknown: str
 
     # Extra lines on the ticket post in the tickets channel (helpers only)
     ticket_post_submission: str

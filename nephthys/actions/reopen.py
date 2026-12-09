@@ -1,10 +1,12 @@
 import logging
+import re
 from datetime import datetime
 
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from nephthys.database.enums import TicketStatus
+from nephthys.database.tables import BotMessage
 from nephthys.database.tables import Ticket
 from nephthys.database.tables import User
 from nephthys.errors.errors import PermissionDenied
@@ -15,6 +17,7 @@ from nephthys.utils.env import env
 from nephthys.utils.logging import send_heartbeat
 from nephthys.utils.permissions import can_resolve
 from nephthys.utils.slack_user import get_user_profile
+from nephthys.utils.ticket_methods import get_backend_message_link
 from nephthys.utils.ticket_methods import reply_to_ticket
 
 
@@ -79,6 +82,9 @@ async def reopen(ticket: Ticket, reopened_by: User, client: AsyncWebClient):
         }
     ).where(Ticket.id == ticket.id)
 
+    ticket.ticket_ts = new_ticket_ts
+    await relink_backend(ticket, client=env.slack_client)
+
     try:
         await env.slack_client.reactions_remove(
             channel=env.slack_help_channel,
@@ -103,3 +109,50 @@ async def reopen(ticket: Ticket, reopened_by: User, client: AsyncWebClient):
             f"New TS: {new_ticket_ts}",
         ],
     )
+
+
+BACKEND_LINK = re.compile(r"<[^|>]+\|backend>")
+
+
+async def relink_backend(ticket: Ticket, client: AsyncWebClient) -> None:
+    """Point the "backend (for support team)" link in the question thread at
+    the ticket's current post. Reopening posts a new ticket message (the old one
+    was deleted on resolve), so the link from ticket creation goes dead.
+    Never raises: a stale link isn't worth failing a reopen over."""
+    channel = ticket.test_channel or env.slack_help_channel
+    try:
+        bot_ts = {
+            m["ts"]
+            for m in await BotMessage.select(BotMessage.ts).where(
+                (BotMessage.ticket == ticket.id) & (BotMessage.channel_id == channel)
+            )
+        }
+        if not bot_ts:
+            return
+        res = await client.conversations_replies(
+            channel=channel, ts=ticket.msg_ts, limit=200
+        )
+        url = get_backend_message_link(ticket)
+        for msg in res.get("messages") or []:
+            if msg.get("ts") not in bot_ts:
+                continue
+            blocks = msg.get("blocks") or []
+            changed = False
+            for block in blocks:
+                if block.get("type") != "context":
+                    continue
+                for el in block.get("elements") or []:
+                    text = el.get("text")
+                    if isinstance(text, str) and BACKEND_LINK.search(text):
+                        el["text"] = BACKEND_LINK.sub(f"<{url}|backend>", text)
+                        changed = True
+            if changed:
+                await client.chat_update(
+                    channel=channel,
+                    ts=msg["ts"],
+                    text=msg.get("text") or "",
+                    blocks=blocks,
+                )
+                return
+    except Exception as e:
+        logging.error(f"Couldn't relink backend for ticket {ticket.id}: {e}")

@@ -77,6 +77,10 @@ if your question gets answered, hit the button below to mark it resolved
         tracking_info_private="psst! the person who sent your '{prize}' wrote:\n> {info}",
         tracking_not_shipped="i checked on your '{prize}': {order}",
         tracking_pinged_public="your '{prize}' was sent on {date} but there's no tracking on it yet. a human on the jame gam team will reply in this thread with more info!",
+        tracking_shirt_shipped="your '{prize}' shipped on {date}!",
+        tracking_shirt_shipped_no_date="your '{prize}' has shipped!",
+        tracking_shirt_ordered="your '{prize}' was ordered on {date} but hasn't shipped yet",
+        tracking_shirt_unknown="your '{prize}' was ordered on {date}",
         tracking_ping_team="{fulfiller} <@{asker}> is asking for tracking on their {prize}, marked sent on {date} with no tracking. <{order_url}|order> | <{thread_url}|thread>",
         # ---- ticket post lines (tickets channel, helpers only) ----
         ticket_post_submission="*submission:* {summary}",
@@ -104,6 +108,7 @@ if your question gets answered, hit the button below to mark it resolved
             "order_unclear": "their order needs a human look",
             "airtable": "couldn't read airtable",
             "no_tracking_contact": "their order has no tracking and i couldn't find who sent it",
+            "shirt_problem": "their shirt order is {stage} at the vendor",
         },
         ticket_post_states={
             "unreviewed": "not reviewed yet",

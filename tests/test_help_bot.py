@@ -355,6 +355,68 @@ class TrackingTests(unittest.TestCase):
         self.assertIs(out.ping_order, o)
         self.assertIn("a human on the jame gam team will reply", out.answer)
 
+    def test_shirt_answers(self):
+        from datetime import date
+
+        from nephthys.utils.help_bot.shirts import ShirtStatus
+
+        info = "https://jamegam.hackclub.com/prizes/track-shirt?order=p188401748\na size M is being shipped to:\nKid"
+        o = order(
+            prize="hack club t-shirt",
+            status="fulfilled",
+            info=info,
+            fulfilled_dm_sent_at=utc(2026, 11, 20, 12),
+        )
+
+        def answer(shirt):
+            return tracking_outcome(
+                [row()], [o], config(), DELETE_AFTER, shirts={o.id: shirt}
+            )
+
+        out = answer(ShirtStatus("shipped", date(2026, 11, 26)))
+        self.assertTrue(out.resolve)
+        self.assertEqual(out.answer, "your 'hack club t-shirt' shipped on november 26!")
+        self.assertIn("track-shirt", out.private)
+        self.assertNotIn("Kid", out.answer)
+        self.assertEqual(
+            answer(ShirtStatus("shipped")).answer, "your 'hack club t-shirt' has shipped!"
+        )
+        for stage in ("ordered", "making"):
+            self.assertEqual(
+                answer(ShirtStatus(stage)).answer,
+                "your 'hack club t-shirt' was ordered on november 20 but hasn't shipped yet",
+            )
+        self.assertEqual(
+            answer(None).answer, "your 'hack club t-shirt' was ordered on november 20"
+        )
+        for stage in ("problem", "canceled"):
+            out = answer(ShirtStatus(stage))
+            self.assertIsNone(out.answer)
+            self.assertEqual(out.reason, "shirt_problem")
+        # Without a lookup (not a shirt), the old behavior holds
+        plain = tracking_outcome([row()], [o], config(), DELETE_AFTER)
+        self.assertEqual(plain.answer, "your 'hack club t-shirt' was sent on november 20!")
+
+    def test_shirt_data_parsing(self):
+        from datetime import date
+
+        from nephthys.utils.help_bot.shirts import parse_shirt_data
+        from nephthys.utils.help_bot.shirts import shirt_order_id
+
+        printful = {"type":"data","nodes":[None,{"type":"data","data":[{"order":1,"result":2},"p188401748",{"configured":3,"found":3,"vendor":4,"label":1,"stage":5,"expected":6,"tracking":7,"carrier":8,"trackingUrl":9,"shipDate":10},True,"printful","shipped","","GM53339678132409472096162","DHLGLOBALMAIL","https://www.dhl.com/x","2026-11-26"],"uses":{"search_params":["order"]}}]}
+        s = parse_shirt_data(printful)
+        self.assertEqual((s.stage, s.ship_date), ("shipped", date(2026, 11, 26)))
+        apliiq = {"type":"data","nodes":[None,{"type":"data","data":[{"order":1,"result":2},"782219",{"configured":3,"found":3,"vendor":4,"label":1,"stage":5,"expected":6,"tracking":7,"carrier":8,"trackingUrl":9,"shipDate":8},True,"apliiq","shipped","11/22/2026","9400150899562539329214","","https://tools.usps.com/x"]}]}
+        s = parse_shirt_data(apliiq)
+        self.assertEqual((s.stage, s.ship_date), ("shipped", None))
+        missing = {"type":"data","nodes":[None,{"type":"data","data":[{"order":1,"result":2},"p1",{"found":3},False]}]}
+        self.assertIsNone(parse_shirt_data(missing))
+        self.assertEqual(
+            shirt_order_id(order(info="https://jamegam.hackclub.com/prizes/track-shirt?order=782219")),
+            "782219",
+        )
+        self.assertIsNone(shirt_order_id(order(info="https://tools.usps.com/x")))
+
     def test_no_contact_goes_to_human(self):
         o = order(
             status="fulfilled", info="", fulfilled_by_name="", fulfilled_by_email=""
@@ -653,6 +715,7 @@ class CopyRulesTests(unittest.TestCase):
                 "item",
                 "faq_link",
                 "game",
+                "stage",
             ]
         }
         for name, text in self.strings():

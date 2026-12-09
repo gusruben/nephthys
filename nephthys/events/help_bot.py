@@ -39,6 +39,7 @@ from nephthys.utils.help_bot.report import report
 from nephthys.utils.help_bot.status import Outcome
 from nephthys.utils.help_bot.status import status_outcome
 from nephthys.utils.help_bot.status import submission_summary
+from nephthys.utils.help_bot.shirts import shirt_statuses
 from nephthys.utils.help_bot.status import tracking_outcome
 from nephthys.utils.ticket_methods import delete_message
 from nephthys.utils.ticket_methods import get_question_message_link
@@ -236,7 +237,7 @@ async def _answer(
                 reason=reason
             )
         else:
-            outcome = _status_or_tracking(
+            outcome = await _status_or_tracking(
                 result, rows, orders, config, review_jam, delete_after
             )
             await act_on_outcome(ticket, info, outcome, author_id, delete_after, client)
@@ -273,11 +274,14 @@ def jam_context(config: JamConfig | None, review_jam: str | None) -> str:
     return f"{hosted}\n{text}".strip()
 
 
-def _status_or_tracking(
+async def _status_or_tracking(
     result: Classification, rows, orders, config, review_jam, delete_after
 ) -> Outcome:
     if result.route == "tracking" and orders:
-        return tracking_outcome(rows, orders, config, delete_after, item=result.item)
+        shirts = await shirt_statuses(orders)
+        return tracking_outcome(
+            rows, orders, config, delete_after, item=result.item, shirts=shirts
+        )
     return status_outcome(rows, orders, config, review_jam, delete_after)
 
 

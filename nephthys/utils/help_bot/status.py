@@ -27,6 +27,7 @@ from nephthys.utils.help_bot.airtable import Submission
 from nephthys.utils.help_bot.jam_config import et_date_text
 from nephthys.utils.help_bot.jam_config import et_text
 from nephthys.utils.help_bot.jam_config import JamConfig
+from nephthys.utils.help_bot.shirts import ShirtStatus
 
 SHOP_STATUSES = {"Approved", "Prize Only"}
 REJECTED_STATUSES = {"Rejected", "No Prize"}
@@ -291,15 +292,40 @@ def _order_sent(order: Order) -> str:
     return et_date_text(sent) if sent else "a while back"
 
 
+def _shirt_line(order: Order, shirt: ShirtStatus | None) -> str | None:
+    """The public line for a fulfilled shirt order, from its vendor lookup.
+    None when the vendor shows a problem and a human should answer."""
+    copy = _copy()
+    ordered = _order_sent(order)
+    if shirt is None:
+        return copy.tracking_shirt_unknown.format(prize=order.prize, date=ordered)
+    if shirt.stage == "shipped":
+        if shirt.ship_date:
+            d = shirt.ship_date
+            return copy.tracking_shirt_shipped.format(
+                prize=order.prize, date=f"{d.strftime('%B').lower()} {d.day}"
+            )
+        return copy.tracking_shirt_shipped_no_date.format(prize=order.prize)
+    if shirt.stage in {"ordered", "making"}:
+        return copy.tracking_shirt_ordered.format(prize=order.prize, date=ordered)
+    return None
+
+
 def tracking_outcome(
     rows: list[Submission],
     orders: list[Order],
     config: JamConfig | None,
     delete_after: datetime,
     item: str | None = None,
+    shirts: dict[str, ShirtStatus | None] | None = None,
 ) -> Outcome:
     """Answer for the order they asked about: the one matching the prize they
-    named, or else their orders from the newest jam they ordered in."""
+    named, or else their orders from the newest jam they ordered in.
+
+    `shirts` holds vendor lookups for fulfilled shirt orders, keyed by order
+    id (see shirts.py). Those answer with the ship date, or the order date if
+    it hasn't shipped, instead of the date the row was marked fulfilled."""
+    shirts = shirts or {}
     copy = _copy()
     summary = submission_summary(rows, orders, config)
     live = [o for o in orders if o.status != "canceled"]
@@ -325,6 +351,17 @@ def tracking_outcome(
             )
         elif order.status != "fulfilled":
             return _human(summary, "order_unclear")
+        elif order.id in shirts:
+            line = _shirt_line(order, shirts[order.id])
+            if line is None:
+                stage = shirts[order.id].stage  # type: ignore[union-attr]
+                return _human(summary, "shirt_problem", stage=stage)
+            public.append(line)
+            private.append(
+                copy.tracking_info_private.format(
+                    prize=order.prize, info=order.info.replace("\n", "\n> ")
+                )
+            )
         elif has_tracking(order):
             public.append(
                 copy.tracking_info_public.format(

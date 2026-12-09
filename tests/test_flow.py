@@ -27,6 +27,8 @@ class FakeSlack:
 
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
+        self.posted: list[tuple[dict, dict]] = []
+        self.serve_replies = False
         self.ts = 1000
 
     def _next_ts(self) -> str:
@@ -45,6 +47,7 @@ class FakeSlack:
             msg = {"ts": self._next_ts(), "text": kwargs.get("text")}
             if kwargs.get("thread_ts"):
                 msg["thread_ts"] = kwargs["thread_ts"]
+            self.posted.append((kwargs, msg))
             return {"ok": True, "ts": msg["ts"], "message": msg}
         if name == "users_info":
             return {"user": {"name": "kid", "profile": {"display_name": "kid"}}}
@@ -55,6 +58,15 @@ class FakeSlack:
         if name == "users_lookupByEmail":
             return {"user": {"id": "UGABIN"}}
         if name == "conversations_replies":
+            # Off by default: the thread-deletion paths read replies too
+            if self.serve_replies:
+                return {
+                    "messages": [
+                        kw | {"ts": r["ts"]}
+                        for kw, r in self.posted
+                        if kw.get("thread_ts") == kwargs.get("ts")
+                    ]
+                }
             return {"messages": []}
         return {"ok": True}
 
@@ -268,6 +280,34 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         new_post = self.slack.named("chat_postMessage")[-1]
         self.assertEqual(new_post["channel"], "CTESTTICKETS")
         self.assertIn("reopened by the asker", str(new_post["blocks"]))
+
+    async def test_reopen_relinks_backend(self):
+        from nephthys.actions.reopen import reopen
+        from nephthys.database.tables import Ticket
+        from nephthys.database.tables import User
+        from nephthys.utils.env import test_channel_scope
+
+        ticket = await self.ask("CTESTHELP", "did my game get approved?")
+        old_link = f"p{ticket.ticket_ts.replace('.', '')}"
+        self.slack.serve_replies = True
+        kid = await User.objects().where(User.slack_id == "UKID").first()
+        with test_channel_scope(True):
+            await reopen(
+                await Ticket.objects().get(Ticket.id == ticket.id), kid, self.slack
+            )
+        reopened = await Ticket.objects().get(Ticket.id == ticket.id)
+        self.assertNotEqual(reopened.ticket_ts, ticket.ticket_ts)
+        new_link = f"CTESTTICKETS/p{reopened.ticket_ts.replace('.', '')}|backend>"
+        relinked = [
+            u
+            for u in self.slack.named("chat_update")
+            if u["channel"] == "CTESTHELP" and "|backend>" in str(u.get("blocks"))
+        ]
+        self.assertEqual(len(relinked), 1)
+        self.assertIn(new_link, str(relinked[0]["blocks"]))
+        self.assertNotIn(old_link, str(relinked[0]["blocks"]))
+        # The resolve button is still there
+        self.assertIn("mark_resolved", str(relinked[0]["blocks"]))
 
     async def test_deletes_after_the_window(self):
         from nephthys.database.tables import HelpBotTicket
