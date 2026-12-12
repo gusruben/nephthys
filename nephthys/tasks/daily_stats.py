@@ -4,6 +4,8 @@ from datetime import timedelta
 from datetime import timezone
 from zoneinfo import ZoneInfo
 
+from slack_sdk.errors import SlackApiError
+
 from nephthys.database.tables import TagsOnTickets
 from nephthys.database.tables import Ticket
 from nephthys.utils.env import env
@@ -14,6 +16,15 @@ from nephthys.utils.ticket_methods import get_question_message_link
 from nephthys.views.home.components.ticket_status_pie import (
     generate_ticket_status_pie_image,
 )
+
+
+# What marks a message as one of our stats posts: the pie chart's file title,
+# or (if Slack dropped the file) the way the text opens
+STATS_FILE_TITLE = "ticket status"
+STATS_GREETING = "um, um, hi there!"
+# One stats post goes out a day and each one clears the posts before it, so
+# looking further back only matters after the bot has been down for a while
+OLD_STATS_LOOKBACK = timedelta(days=14)
 
 
 def slack_timestamp(dt: datetime, format: str = "date_short") -> str:
@@ -60,6 +71,63 @@ async def tickets_awaiting_response_message(tickets: list[Ticket]) -> str:
         msg_lines.append(f"_(plus {count - MAX_TICKETS} more)_")
 
     return "\n".join(msg_lines)
+
+
+def is_stats_message(msg: dict, bot_user_id: str | None) -> bool:
+    if not bot_user_id or msg.get("user") != bot_user_id:
+        return False
+    if any(f.get("title") == STATS_FILE_TITLE for f in msg.get("files") or []):
+        return True
+    return (msg.get("text") or "").lstrip().startswith(STATS_GREETING)
+
+
+async def find_old_stats_messages(since: datetime) -> list[dict]:
+    """The stats posts already in the team channel. Never raises: failing to
+    find them must not stop the new post."""
+    try:
+        bot_user_id = (await env.slack_client.auth_test()).get("user_id")
+        found: list[dict] = []
+        cursor = None
+        while True:
+            page = await env.slack_client.conversations_history(
+                channel=env.slack_bts_channel,
+                oldest=str(since.timestamp()),
+                limit=200,
+                cursor=cursor,
+            )
+            found += [
+                m
+                for m in page.get("messages") or []
+                if is_stats_message(m, bot_user_id)
+            ]
+            cursor = (page.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                return found
+    except Exception as e:
+        logging.warning(f"Couldn't look for old daily stats messages: {e}")
+        return []
+
+
+async def delete_stats_messages(messages: list[dict]) -> None:
+    """Delete stats posts and their pie chart files. One failure never stops
+    the rest, and nothing here raises."""
+    for msg in messages:
+        try:
+            await env.slack_client.chat_delete(
+                channel=env.slack_bts_channel, ts=msg["ts"]
+            )
+        except SlackApiError as e:
+            if e.response.get("error") != "message_not_found":
+                logging.warning(f"Couldn't delete old stats message {msg['ts']}: {e}")
+                continue
+        except Exception as e:
+            logging.warning(f"Couldn't delete old stats message {msg['ts']}: {e}")
+            continue
+        for file in msg.get("files") or []:
+            try:
+                await env.slack_client.files_delete(file=file["id"])
+            except Exception as e:
+                logging.info(f"Couldn't delete old stats chart {file.get('id')}: {e}")
 
 
 async def send_daily_stats():
@@ -115,6 +183,11 @@ you managed to close a whopping *{stats.closed_today}* tickets in the last 24 ho
 {await tickets_awaiting_response_message(tickets_awaiting_response)}
 """
 
+        # Listed before the new post goes out, so the new one is never in it
+        old_stats_messages = await find_old_stats_messages(
+            since=today_midnight_london - OLD_STATS_LOOKBACK
+        )
+
         await env.slack_client.files_upload_v2(
             channel=env.slack_bts_channel,
             file=pie_chart,  # type: ignore (we requested a raw pie chart so type is bytes)
@@ -123,6 +196,9 @@ you managed to close a whopping *{stats.closed_today}* tickets in the last 24 ho
         )
 
         logging.info("Daily stats message sent successfully.")
+
+        # Only the newest stats post stays, so they don't bury the tickets
+        await delete_stats_messages(old_stats_messages)
 
     except Exception as e:
         logging.error(f"Failed to send daily stats: {e}", exc_info=True)
