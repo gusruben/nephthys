@@ -10,6 +10,9 @@ from nephthys.utils.logging import send_heartbeat
 class Resolve(Macro):
     name = "resolve"
     aliases = ["close"]
+    # Runs on closed tickets too: run() does nothing for those, and run_macro
+    # then deletes the command, so a duplicate ?resolve never stays in the thread.
+    can_run_on_closed = True
 
     async def run(self, ticket: Ticket, helper: User, **kwargs) -> None:
         """
